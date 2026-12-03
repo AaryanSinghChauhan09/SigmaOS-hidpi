@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! SigmaOS-hidpi: hidpi component model.
 //!
 //! Real implementation: hidpi_items, events, validation, deterministic storage.
