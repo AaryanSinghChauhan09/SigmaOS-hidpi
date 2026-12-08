@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! SigmaOS-hidpi — HiDPI scaling audit.
 //!
 //! Collects DPI evidence from Xft, GNOME text scaling, Qt/GTK
