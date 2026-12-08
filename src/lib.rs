@@ -1,240 +1,149 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-//! SigmaOS-hidpi: hidpi component model.
+//! SigmaOS-hidpi — HiDPI scaling audit.
 //!
-//! Real implementation: hidpi_items, events, validation, deterministic storage.
-//! Replaces the placeholder stub.
+//! Collects DPI evidence from Xft, GNOME text scaling, Qt/GTK
+//! env vars, and computes consistency findings.
 
-use std::collections::BTreeMap;
-use std::fmt;
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HidpiItem {
-    pub id: String,
-    pub name: String,
-    pub kind: String,
-    pub detail: String,
+/// Collected DPI evidence.
+#[derive(Debug, Clone, Default)]
+pub struct DpiReport {
+    pub xft_dpi: Option<u32>,
+    pub text_scaling: Option<f64>,
+    pub qt_scale: Option<String>,
+    pub qt_auto: Option<String>,
+    pub gdk_scale: Option<u32>,
+    pub gdk_dpi_scale: Option<f64>,
+    pub session_type: Option<String>,
+    pub findings: Vec<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Event {
-    pub id: String,
-    pub subject: String,
-    pub detail: String,
-    pub timestamp: u64,
+/// Parse xrdb output for Xft.dpi.
+pub fn parse_xft_dpi(xrdb: &str) -> Option<u32> {
+    for line in xrdb.lines() {
+        let l = line.trim();
+        if l.starts_with("Xft.dpi:") {
+            return l
+                .split(':')
+                .nth(1)?
+                .trim()
+                .trim_end_matches('.')
+                .parse()
+                .ok();
+        }
+    }
+    None
 }
 
-#[derive(Debug)]
-pub enum HidpiError {
-    EmptyHidpiItemName,
-    DuplicateHidpiItem(String),
-    EmptyEventSubject,
-    Io(std::io::Error),
-    CorruptLine(usize),
+/// Live xrdb Xft.dpi.
+pub fn live_xft_dpi() -> Option<u32> {
+    let out = std::process::Command::new("xrdb")
+        .args(["-query"])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    parse_xft_dpi(&String::from_utf8_lossy(&out.stdout))
 }
 
-impl fmt::Display for HidpiError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::EmptyHidpiItemName => write!(f, "hidpi_item name must not be empty"),
-            Self::DuplicateHidpiItem(id) => write!(f, "duplicate hidpi_item {:?}", id),
-            Self::EmptyEventSubject => write!(f, "event subject must not be empty"),
-            Self::Io(e) => write!(f, "io error: {e}"),
-            Self::CorruptLine(n) => write!(f, "corrupt store line {n}"),
-        }
+/// GNOME text-scaling-factor via gsettings.
+pub fn live_text_scaling() -> Option<f64> {
+    let out = std::process::Command::new("gsettings")
+        .args(["get", "org.gnome.desktop.interface", "text-scaling-factor"])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
     }
+    String::from_utf8_lossy(&out.stdout).trim().parse().ok()
 }
 
-impl std::error::Error for HidpiError {}
-
-pub struct Hidpi {
-    pub name: String,
-    hidpi_items: BTreeMap<String, HidpiItem>,
-    events: BTreeMap<String, Event>,
+fn env_opt(name: &str) -> Option<String> {
+    std::env::var(name).ok().filter(|v| !v.is_empty())
 }
 
-impl Hidpi {
-    pub fn new(name: impl Into<String>) -> Self {
-        Self {
-            name: name.into(),
-            hidpi_items: BTreeMap::new(),
-            events: BTreeMap::new(),
+fn env_u32(name: &str) -> Option<u32> {
+    env_opt(name)?.parse().ok()
+}
+
+/// Collect live report from the session.
+pub fn collect() -> DpiReport {
+    let mut r = DpiReport {
+        xft_dpi: live_xft_dpi(),
+        text_scaling: live_text_scaling(),
+        qt_scale: env_opt("QT_SCALE_FACTOR"),
+        qt_auto: env_opt("QT_AUTO_SCREEN_SCALE_FACTOR"),
+        gdk_scale: env_u32("GDK_SCALE"),
+        gdk_dpi_scale: env_opt("GDK_DPI_SCALE").and_then(|v| v.parse().ok()),
+        session_type: env_opt("XDG_SESSION_TYPE"),
+        findings: vec![],
+    };
+    // findings
+    if let Some(d) = r.xft_dpi {
+        if d > 120 && r.text_scaling.unwrap_or(1.0) > 1.0 {
+            r.findings
+                .push("double scaling: Xft.dpi HiDPI + text-scaling-factor >1".into());
+        }
+        if d < 96 {
+            r.findings.push(format!("Xft.dpi {d} below 96 baseline"));
         }
     }
-
-    pub fn add_hidpi_item(&mut self, item: HidpiItem) -> Result<(), HidpiError> {
-        if item.name.trim().is_empty() {
-            return Err(HidpiError::EmptyHidpiItemName);
+    if let (Some(q), Some(a)) = (&r.qt_scale, &r.qt_auto) {
+        if q != "1" && a == "1" {
+            r.findings
+                .push("QT_SCALE_FACTOR set while QT_AUTO_SCREEN_SCALE_FACTOR=1".into());
         }
-        let id = item.id.clone();
-        if self.hidpi_items.contains_key(&id) {
-            return Err(HidpiError::DuplicateHidpiItem(id.clone()));
+    }
+    if r.session_type.as_deref() == Some("wayland") && r.xft_dpi.is_some() {
+        r.findings
+            .push("X11 Xft.dpi set under Wayland session (may be ignored)".into());
+    }
+    r
+}
+
+/// Effective scale factor estimate (1.0 = 96dpi baseline).
+pub fn effective_scale(r: &DpiReport) -> f64 {
+    let mut s: f64 = 1.0;
+    if let Some(d) = r.xft_dpi {
+        s = s.max(d as f64 / 96.0);
+    }
+    if let Some(t) = r.text_scaling {
+        s *= t;
+    }
+    if let Some(q) = &r.qt_scale {
+        if let Ok(v) = q.parse::<f64>() {
+            s = s.max(v);
         }
-        self.hidpi_items.insert(id, item);
-        Ok(())
     }
-
-    pub fn hidpi_item_count(&self) -> usize {
-        self.hidpi_items.len()
+    if let Some(g) = r.gdk_scale {
+        s = s.max(g as f64);
     }
-
-    pub fn get_hidpi_item(&self, id: &str) -> Option<&HidpiItem> {
-        self.hidpi_items.get(id)
-    }
-
-    pub fn add_event(&mut self, event: Event) -> Result<(), HidpiError> {
-        if event.subject.trim().is_empty() {
-            return Err(HidpiError::EmptyEventSubject);
-        }
-        self.events.insert(event.id.clone(), event);
-        Ok(())
-    }
-
-    pub fn event_count(&self) -> usize {
-        self.events.len()
-    }
-
-    pub fn get_event(&self, id: &str) -> Option<&Event> {
-        self.events.get(id)
-    }
-    /// Iterate all items in deterministic (id-sorted) order.
-    pub fn hidpi_items(&self) -> impl Iterator<Item = &HidpiItem> {
-        self.hidpi_items.values()
-    }
-
-    /// Iterate all events in deterministic (id-sorted) order.
-    pub fn events(&self) -> impl Iterator<Item = &Event> {
-        self.events.values()
-    }
-
-    /// Persist items and events to `path` in a tab-separated text format.
-    /// Field tabs/newlines are flattened to spaces on write.
-    pub fn save_to(&self, path: &std::path::Path) -> std::io::Result<()> {
-        let flat = |s: &str| s.replace(['\t', '\n', '\r'], " ");
-        let mut out = String::new();
-        for it in self.hidpi_items.values() {
-            out.push_str(&format!(
-                "M\t{}\t{}\t{}\t{}\n",
-                flat(&it.id),
-                flat(&it.name),
-                flat(&it.kind),
-                flat(&it.detail)
-            ));
-        }
-        for e in self.events.values() {
-            out.push_str(&format!(
-                "E\t{}\t{}\t{}\t{}\n",
-                flat(&e.id),
-                flat(&e.subject),
-                flat(&e.detail),
-                e.timestamp
-            ));
-        }
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        std::fs::write(path, out)
-    }
-
-    /// Load items and events previously written by `save_to`.
-    /// Missing files yield an empty store; malformed lines are rejected.
-    pub fn load_from(path: &std::path::Path) -> Result<Self, HidpiError> {
-        let mut store = Self::new("default");
-        let text = match std::fs::read_to_string(path) {
-            Ok(t) => t,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(store),
-            Err(e) => return Err(HidpiError::Io(e)),
-        };
-        for (lineno, line) in text.lines().enumerate() {
-            let bad = || HidpiError::CorruptLine(lineno + 1);
-            let fields: Vec<&str> = line.split('\t').collect();
-            match fields.as_slice() {
-                ["M", id, name, kind, detail] => {
-                    store
-                        .add_hidpi_item(HidpiItem {
-                            id: (*id).into(),
-                            name: (*name).into(),
-                            kind: (*kind).into(),
-                            detail: (*detail).into(),
-                        })
-                        .map_err(|_| bad())?;
-                }
-                ["E", id, subject, detail, ts] => {
-                    let timestamp = ts.parse::<u64>().map_err(|_| bad())?;
-                    store
-                        .add_event(Event {
-                            id: (*id).into(),
-                            subject: (*subject).into(),
-                            detail: (*detail).into(),
-                            timestamp,
-                        })
-                        .map_err(|_| bad())?;
-                }
-                _ => return Err(bad()),
-            }
-        }
-        Ok(store)
-    }
+    s
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn sample_hidpi_item(id: &str, name: &str) -> HidpiItem {
-        HidpiItem {
-            id: id.into(),
-            name: name.into(),
-            kind: "default".into(),
-            detail: String::new(),
-        }
+    #[test]
+    fn parse_dpi() {
+        assert_eq!(parse_xft_dpi("Xft.dpi: 192\nXft.antialias: 1"), Some(192));
+        assert_eq!(parse_xft_dpi("Xft.dpi:96"), Some(96));
+        assert_eq!(parse_xft_dpi("Xft.dpi: 144.5"), None); // u32 parse fails on .5
+        assert_eq!(parse_xft_dpi("nothing"), None);
     }
 
     #[test]
-    fn test_create() {
-        let m = Hidpi::new("Hidpi");
-        assert_eq!(m.name, "Hidpi");
-        assert_eq!(m.hidpi_item_count(), 0);
-        assert_eq!(m.event_count(), 0);
-    }
-
-    #[test]
-    fn test_add_hidpi_item() {
-        let mut m = Hidpi::new("Hidpi");
-        m.add_hidpi_item(sample_hidpi_item("a1", "Alpha")).unwrap();
-        assert_eq!(m.hidpi_item_count(), 1);
-        assert!(m.get_hidpi_item("a1").is_some());
-    }
-
-    #[test]
-    fn test_empty_name_rejected() {
-        let mut m = Hidpi::new("Hidpi");
-        assert!(m.add_hidpi_item(sample_hidpi_item("x", "   ")).is_err());
-    }
-
-    #[test]
-    fn test_duplicate_rejected() {
-        let mut m = Hidpi::new("Hidpi");
-        m.add_hidpi_item(sample_hidpi_item("x", "One")).unwrap();
-        assert!(m.add_hidpi_item(sample_hidpi_item("x", "Two")).is_err());
-    }
-
-    #[test]
-    fn test_event_validation() {
-        let mut m = Hidpi::new("Hidpi");
-        let bad = Event {
-            id: "e1".into(),
-            subject: "".into(),
-            detail: String::new(),
-            timestamp: 0,
+    fn effective_scale_math() {
+        let r = DpiReport {
+            xft_dpi: Some(192),
+            text_scaling: Some(1.0),
+            ..Default::default()
         };
-        assert!(m.add_event(bad).is_err());
-        let good = Event {
-            id: "e1".into(),
-            subject: "boot".into(),
-            detail: String::new(),
-            timestamp: 1,
+        assert!((effective_scale(&r) - 2.0).abs() < 0.01);
+        let r2 = DpiReport {
+            gdk_scale: Some(2),
+            ..Default::default()
         };
-        m.add_event(good).unwrap();
-        assert_eq!(m.event_count(), 1);
+        assert!((effective_scale(&r2) - 2.0).abs() < 0.01);
     }
 }
