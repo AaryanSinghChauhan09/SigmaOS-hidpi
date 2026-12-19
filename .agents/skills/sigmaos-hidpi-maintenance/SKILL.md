@@ -1,6 +1,6 @@
 ---
 name: sigmaos-hidpi-maintenance
-description: Maintain SigmaOS-hidpi (system): hidpi component
+description: "Maintain SigmaOS-hidpi (system): hidpi component"
 ---
 
 # SigmaOS-hidpi Maintenance & Parity Skill
