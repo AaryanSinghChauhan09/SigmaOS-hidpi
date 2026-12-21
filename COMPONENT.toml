@@ -7,7 +7,7 @@ description = "HiDPI scaling audit"
 upstream = []
 
 [contract]
-provides = ["component"]
+provides = ["sigmaos-hidpi"]
 depends_on = []
 
 [maturity]
