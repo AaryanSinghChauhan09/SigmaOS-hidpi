@@ -4,7 +4,7 @@
 
 ## 1. Current Working Status
 
-- **Description:** hidpi component
+- **Description:** HiDPI scaling audit
 - **Working State:** **Implemented & Tested**
 - **Component Metadata:** Name `SigmaOS-hidpi` · Version `0.1.0` · Kind `desktop` · Category `Desktop`
 - **Declared Maturity:** `Implemented` | **Active Registry (`COMPONENTS-ACTIVE.toml`):** No

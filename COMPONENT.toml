@@ -3,7 +3,7 @@ name = "SigmaOS-hidpi"
 tier = 2
 stability = "beta"
 language = "rust"
-description = "hidpi component"
+description = "HiDPI scaling audit"
 upstream = []
 
 [contract]
