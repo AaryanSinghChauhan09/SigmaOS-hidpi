@@ -4,7 +4,7 @@ hidpi component
 
 ## Component contract
 
-- **Provides:** component
+- **Provides:** `sigmaos-hidpi`
 - **Maturity:** Implemented
 - **Language:** rust
 
