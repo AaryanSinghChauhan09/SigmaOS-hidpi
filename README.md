@@ -1,6 +1,6 @@
 # SigmaOS-hidpi
 
-- **Description:** hidpi component
+- **Description:** HiDPI scaling audit
 - **Language:** rust · **Maturity:** Implemented
 - **Implementation:** Rust crate — 2 source file(s), ~170 non-empty LOC
 - **Tests:** `tests/` present
